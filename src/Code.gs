@@ -254,11 +254,15 @@ function cekGambar_(url) {
 const _UKURAN_BAGIAN = 40000;   // karakter per sel
 const _KUNCI_ASET = ['LOGO', 'TTD_KEPSEK', 'STEMPEL', 'LATAR_LOGIN'];
 
-function _sheetAset_() {
+const _SHEET_LATAR = 'DB_Latar';    // latar bisa sampai 5 MB, dipisah supaya logo dan cetak rapor tetap cepat
+const _BARIS_PER_TULIS = 40;        // sekitar 1,6 MB sekali tulis
+
+function _sheetAset_(nama) {
   const ss = _ss_();
-  let sh = ss.getSheetByName('DB_Aset');
+  const n = nama || 'DB_Aset';
+  let sh = ss.getSheetByName(n);
   if (!sh) {
-    sh = ss.insertSheet('DB_Aset');
+    sh = ss.insertSheet(n);
     sh.appendRow(['Kunci', 'Urutan', 'Tipe', 'Nama File', 'Data']);
     sh.getRange('A:E').setNumberFormat('@');
     try { sh.hideSheet(); } catch (e) { }
@@ -268,9 +272,19 @@ function _sheetAset_() {
 
 function _tulisUlangAset_(sh, semuaBaris) {
   if (sh.getLastRow() > 1) sh.getRange(2, 1, sh.getLastRow() - 1, 5).clearContent();
-  if (semuaBaris.length > 0) {
-    sh.getRange(2, 1, semuaBaris.length, 5).setNumberFormat('@').setValues(semuaBaris);
+  for (let i = 0; i < semuaBaris.length; i += _BARIS_PER_TULIS) {
+    const blok = semuaBaris.slice(i, i + _BARIS_PER_TULIS);
+    sh.getRange(2 + i, 1, blok.length, 5).setNumberFormat('@').setValues(blok);
   }
+}
+
+/** Membuang satu jenis gambar dari DB_Aset tanpa menyentuh gambar lainnya. */
+function _buangDariAset_(kunci) {
+  const sh = _ss_().getSheetByName('DB_Aset');
+  if (!sh || sh.getLastRow() < 2) return;
+  const isi = sh.getRange(2, 1, sh.getLastRow() - 1, 5).getValues();
+  const sisa = isi.filter(r => r[0].toString() !== kunci && r[0].toString() !== '');
+  if (sisa.length !== isi.length) _tulisUlangAset_(sh, sisa);
 }
 
 /**
@@ -284,15 +298,16 @@ function simpanAset_(kunci, dataUri, namaFile) {
 
   const tipe = dataUri.substring(5, dataUri.indexOf(';'));
   const b64 = dataUri.substring(dataUri.indexOf(',') + 1);
-  // GIF latar dikirim utuh supaya tetap bergerak, jadi batasnya lebih longgar (2 MB)
+  // GIF latar dikirim utuh supaya tetap bergerak, jadi batasnya lebih longgar (5 MB)
   const gifLatar = kunci === 'LATAR_LOGIN' && tipe === 'image/gif';
-  if (b64.length > (gifLatar ? 2800000 : 1500000)) {
-    throw new Error('Ukuran gambar terlalu besar. Gunakan gambar yang lebih kecil (di bawah ' + (gifLatar ? '2' : '1') + ' MB).');
+  if (b64.length > (gifLatar ? 7000000 : 1500000)) {
+    throw new Error('Ukuran gambar terlalu besar. Gunakan gambar yang lebih kecil (di bawah ' + (gifLatar ? '5' : '1') + ' MB).');
   }
 
   return _tulis_(function () {
-    const sh = _sheetAset_();
-    const isi = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, 5).getValues() : [];
+    const latar = kunci === 'LATAR_LOGIN';
+    const sh = _sheetAset_(latar ? _SHEET_LATAR : 'DB_Aset');
+    const isi = !latar && sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, 5).getValues() : [];
     const lain = isi.filter(r => r[0].toString() !== kunci && r[0].toString() !== '');
 
     let baru = []; let urut = 1;
@@ -302,24 +317,25 @@ function simpanAset_(kunci, dataUri, namaFile) {
       baru.push([kunci, urut++, tipe, namaFile || '', 'B' + b64.substr(i, _UKURAN_BAGIAN)]);
     }
     _tulisUlangAset_(sh, lain.concat(baru));
-    return { ok: true, pesan: 'Gambar berhasil diunggah dan tersimpan.', kunci: kunci, dataUri: dataUri };
+    if (latar) _buangDariAset_(kunci);          // sisa simpanan versi lama
+    return { ok: true, pesan: 'Gambar berhasil diunggah dan tersimpan.', kunci: kunci };
   });
 }
 
 function hapusAset_(kunci) {
   if (_KUNCI_ASET.indexOf(kunci) === -1) throw new Error('Jenis gambar tidak dikenal.');
   return _tulis_(function () {
-    const sh = _sheetAset_();
-    const isi = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, 5).getValues() : [];
-    _tulisUlangAset_(sh, isi.filter(r => r[0].toString() !== kunci && r[0].toString() !== ''));
+    _buangDariAset_(kunci);
+    const latar = kunci === 'LATAR_LOGIN' ? _ss_().getSheetByName(_SHEET_LATAR) : null;
+    if (latar) _tulisUlangAset_(latar, []);
     return { ok: true, pesan: 'Gambar berhasil dihapus.', kunci: kunci };
   });
 }
 
 /** Menggabungkan kembali potongan base64 menjadi satu data URI siap pakai. */
-function ambilAsetDataUri_(kunci) {
+function ambilAsetDataUri_(kunci, namaSheet) {
   try {
-    const sh = _ss_().getSheetByName('DB_Aset');
+    const sh = _ss_().getSheetByName(namaSheet || 'DB_Aset');
     if (!sh || sh.getLastRow() < 2) return '';
     const isi = sh.getRange(2, 1, sh.getLastRow() - 1, 5).getValues();
     const bagian = isi.filter(r => r[0].toString() === kunci).sort((a, b) => Number(a[1]) - Number(b[1]));
@@ -335,7 +351,12 @@ function ambilAsetDataUri_(kunci) {
 /** Dipakai halaman Pengaturan untuk menampilkan pratinjau gambar tersimpan. */
 function getAsetSemua_() {
   return { LOGO: ambilAsetDataUri_('LOGO'), TTD_KEPSEK: ambilAsetDataUri_('TTD_KEPSEK'),
-           STEMPEL: ambilAsetDataUri_('STEMPEL'), LATAR_LOGIN: ambilAsetDataUri_('LATAR_LOGIN') };
+           STEMPEL: ambilAsetDataUri_('STEMPEL') };
+}
+
+/** Gambar latar halaman masuk, diminta terpisah supaya formulir masuk tampil lebih dulu. */
+function getLatarLogin() {
+  return ambilAsetDataUri_('LATAR_LOGIN', _SHEET_LATAR) || ambilAsetDataUri_('LATAR_LOGIN') || '';
 }
 
 // ==========================================
@@ -1740,7 +1761,6 @@ function getTampilanLogin() {
     judul: (p['Login_Judul'] || '').toString().trim() || 'E-Rapor',
     subjudul: (p['Login_Subjudul'] || '').toString().trim()
       || (p['Nama_Sekolah_Singkat'] || p['Nama_Sekolah'] || 'SMP Kristen 1 YPK').toString(),
-    latar: ambilAsetDataUri_('LATAR_LOGIN') || '',
     gelap: Math.max(0, Math.min(90, _num_(p['Login_Gelap'], 45))),
     agenda: agenda,
     waktuServer: new Date().toISOString()

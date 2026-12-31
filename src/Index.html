@@ -826,7 +826,7 @@
                                         <div id="prev-LATAR_LOGIN" class="mb-2 text-muted d-flex align-items-center justify-content-center" style="min-height:90px; font-size:13px;">Belum ada gambar</div>
                                         <input type="file" class="form-control form-control-sm" id="file-LATAR_LOGIN" accept="image/png,image/jpeg,image/jpg,image/gif" onchange="unggahAset('LATAR_LOGIN')">
                                         <button type="button" class="btn btn-sm btn-outline-danger mt-2" onclick="hapusAsetUI('LATAR_LOGIN')"><i class="fas fa-trash me-1"></i>Hapus</button>
-                                        <div class="form-text mt-2">Pakai gambar mendatar. JPG atau PNG dikecilkan otomatis (maksimal 8 MB). GIF bergerak bisa dipakai, maksimal 2 MB.</div>
+                                        <div class="form-text mt-2">Pakai gambar mendatar. JPG atau PNG dikecilkan otomatis (maksimal 8 MB). GIF bergerak bisa dipakai, maksimal 5 MB, tetapi makin kecil makin cepat tampil.</div>
                                     </div>
                                 </div>
                                 <div class="col-md-8 mb-3">
@@ -940,7 +940,7 @@
 
         // Fungsi yang boleh dipanggil sebelum masuk. Selain ini semuanya lewat
         // api(), yang memeriksa sesi dan izin peran di server.
-        const TANPA_SESI = ['getTampilanLogin', 'cekAkunLogin', 'mintaOtpMasuk', 'loginAdmin', 'mintaOtpPassword',
+        const TANPA_SESI = ['getTampilanLogin', 'getLatarLogin', 'cekAkunLogin', 'mintaOtpMasuk', 'loginAdmin', 'mintaOtpPassword',
             'simpanPasswordLewatOtp', 'verifikasiOtpLogin', 'verifikasiSesi', 'logoutSesi', 'gantiPasswordAdmin'];
 
         /** Pengganti google.script.run dengan cara pakai yang sama; token sesi disertakan otomatis. */
@@ -1343,6 +1343,7 @@
         function hapusSesiLokal() { try { localStorage.removeItem(KUNCI_SESI); } catch (e) { } }
 
         function tampilLangkah(nama) {
+            if (nama !== 'memeriksa') muatLatarLogin();
             ['memeriksa', 'step-email', 'step-password', 'step-otp'].forEach(k => {
                 const el = document.getElementById('login-' + k);
                 if (el) el.style.display = 'none';
@@ -1476,14 +1477,27 @@
             }).withFailureHandler(() => { mulaiDetakLogin(); }).getTampilanLogin();
         }
 
-        function terapkanTampilanLogin(d) {
+        // Latar dimuat terpisah dan hanya bila layar masuk memang tampil, karena
+        // GIF bisa sampai 5 MB. Yang sesinya masih berlaku tidak perlu menunggunya.
+        let latarLogin = '', latarDiminta = false;
+        function muatLatarLogin() {
+            if (latarDiminta || !ada()) return;
+            latarDiminta = true;
+            server().withSuccessHandler(uri => { latarLogin = uri || ''; pasangLatarLogin(); })
+                .withFailureHandler(() => { latarDiminta = false; }).getLatarLogin();
+        }
+
+        function pasangLatarLogin() {
             const layar = document.getElementById('login-screen');
-            if (d.latar) {
-                layar.style.backgroundImage = `url('${d.latar}')`;
-                const gelap = Math.max(0, Math.min(90, Number(d.gelap) || 0)) / 100;
-                document.getElementById('login-tabir').style.background =
-                    `linear-gradient(120deg, rgba(8,28,66,${(gelap + .3).toFixed(2)}) 0%, rgba(8,28,66,${gelap.toFixed(2)}) 55%, rgba(8,28,66,${Math.max(0, gelap - .2).toFixed(2)}) 100%)`;
-            }
+            if (!latarLogin) { layar.style.backgroundImage = ''; document.getElementById('login-tabir').style.background = ''; return; }
+            const gelap = Math.max(0, Math.min(90, Number((tampilanLogin || {}).gelap) || 0)) / 100;
+            layar.style.backgroundImage = `url('${latarLogin}')`;
+            document.getElementById('login-tabir').style.background =
+                `linear-gradient(120deg, rgba(8,28,66,${(gelap + .3).toFixed(2)}) 0%, rgba(8,28,66,${gelap.toFixed(2)}) 55%, rgba(8,28,66,${Math.max(0, gelap - .2).toFixed(2)}) 100%)`;
+        }
+
+        function terapkanTampilanLogin(d) {
+            pasangLatarLogin();
             ['login-judul-besar', 'login-judul-kartu'].forEach(id => {
                 const e = document.getElementById(id); if (e) e.textContent = d.judul || 'E-Rapor';
             });
@@ -2382,8 +2396,8 @@
 
             // GIF bergerak tidak boleh digambar ulang, karena hanya gambar pertamanya yang akan tersisa
             const gifLatar = kunci === 'LATAR_LOGIN' && file.type === 'image/gif';
-            if (gifLatar && file.size > 2 * 1024 * 1024) {
-                toast('GIF terlalu besar (' + (file.size / 1048576).toFixed(1).replace('.', ',') + ' MB). Maksimal 2 MB supaya halaman masuk tetap cepat.', 'danger');
+            if (gifLatar && file.size > 5 * 1024 * 1024) {
+                toast('GIF terlalu besar (' + (file.size / 1048576).toFixed(1).replace('.', ',') + ' MB). Maksimal 5 MB.', 'danger');
                 inp.value = ''; return;
             }
 
@@ -2395,7 +2409,8 @@
                 const kirim = function (kecil) {
                     box.innerHTML = '<span class="text-primary"><i class="fas fa-spinner fa-spin me-1"></i>Mengunggah...</span>';
                     server().withSuccessHandler(res => {
-                        tampilkanAset(kunci, res.dataUri);
+                        tampilkanAset(kunci, kecil);
+                        if (kunci === 'LATAR_LOGIN') { latarLogin = kecil; latarDiminta = true; pasangLatarLogin(); }
                         toast(res.pesan);
                         inp.value = '';
                     }).withFailureHandler(err => {
@@ -2413,7 +2428,10 @@
 
         function hapusAsetUI(kunci) {
             if (!confirm('Hapus gambar ini?')) return;
-            server().withSuccessHandler(res => { tampilkanAset(kunci, ''); toast(res.pesan); })
+            server().withSuccessHandler(res => {
+                tampilkanAset(kunci, ''); toast(res.pesan);
+                if (kunci === 'LATAR_LOGIN') { latarLogin = ''; pasangLatarLogin(); }
+            })
                 .withFailureHandler(e => toast('Gagal hapus: ' + e.message, 'danger'))
                 .hapusAset(kunci);
         }
@@ -2423,8 +2441,10 @@
             server().withSuccessHandler(a => {
                 if (!a) return;
                 tampilkanAset('LOGO', a.LOGO); tampilkanAset('TTD_KEPSEK', a.TTD_KEPSEK);
-                tampilkanAset('STEMPEL', a.STEMPEL); tampilkanAset('LATAR_LOGIN', a.LATAR_LOGIN);
+                tampilkanAset('STEMPEL', a.STEMPEL);
             }).withFailureHandler(e => toast('Gagal memuat gambar: ' + e.message, 'danger')).getAsetSemua();
+            server().withSuccessHandler(uri => tampilkanAset('LATAR_LOGIN', uri))
+                .withFailureHandler(e => toast('Gagal memuat latar: ' + e.message, 'danger')).getLatarLogin();
         }
 
         // =====================================
