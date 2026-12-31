@@ -284,7 +284,11 @@ function simpanAset_(kunci, dataUri, namaFile) {
 
   const tipe = dataUri.substring(5, dataUri.indexOf(';'));
   const b64 = dataUri.substring(dataUri.indexOf(',') + 1);
-  if (b64.length > 1500000) throw new Error('Ukuran gambar terlalu besar. Gunakan gambar yang lebih kecil (di bawah 1 MB).');
+  // GIF latar dikirim utuh supaya tetap bergerak, jadi batasnya lebih longgar (2 MB)
+  const gifLatar = kunci === 'LATAR_LOGIN' && tipe === 'image/gif';
+  if (b64.length > (gifLatar ? 2800000 : 1500000)) {
+    throw new Error('Ukuran gambar terlalu besar. Gunakan gambar yang lebih kecil (di bawah ' + (gifLatar ? '2' : '1') + ' MB).');
+  }
 
   return _tulis_(function () {
     const sh = _sheetAset_();

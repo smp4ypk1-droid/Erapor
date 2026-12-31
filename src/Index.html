@@ -824,9 +824,9 @@
                                     <div class="border rounded p-3 h-100 text-center bg-light">
                                         <div class="fw-bold mb-2" style="font-size:14px;"><i class="fas fa-image me-1 text-primary"></i>Foto Latar Halaman Masuk</div>
                                         <div id="prev-LATAR_LOGIN" class="mb-2 text-muted d-flex align-items-center justify-content-center" style="min-height:90px; font-size:13px;">Belum ada gambar</div>
-                                        <input type="file" class="form-control form-control-sm" id="file-LATAR_LOGIN" accept="image/png,image/jpeg,image/jpg" onchange="unggahAset('LATAR_LOGIN')">
+                                        <input type="file" class="form-control form-control-sm" id="file-LATAR_LOGIN" accept="image/png,image/jpeg,image/jpg,image/gif" onchange="unggahAset('LATAR_LOGIN')">
                                         <button type="button" class="btn btn-sm btn-outline-danger mt-2" onclick="hapusAsetUI('LATAR_LOGIN')"><i class="fas fa-trash me-1"></i>Hapus</button>
-                                        <div class="form-text mt-2">Pakai foto mendatar yang sudah dikecilkan, sebaiknya di bawah 400 KB, supaya halaman masuk tetap cepat.</div>
+                                        <div class="form-text mt-2">Pakai gambar mendatar. JPG atau PNG dikecilkan otomatis (maksimal 8 MB). GIF bergerak bisa dipakai, maksimal 2 MB.</div>
                                     </div>
                                 </div>
                                 <div class="col-md-8 mb-3">
@@ -2380,12 +2380,19 @@
             if (!ada()) { toast('Tidak terhubung server.', 'danger'); return; }
             if (file.size > 8 * 1024 * 1024) { toast('File terlalu besar (maksimal 8 MB).', 'danger'); inp.value = ''; return; }
 
+            // GIF bergerak tidak boleh digambar ulang, karena hanya gambar pertamanya yang akan tersisa
+            const gifLatar = kunci === 'LATAR_LOGIN' && file.type === 'image/gif';
+            if (gifLatar && file.size > 2 * 1024 * 1024) {
+                toast('GIF terlalu besar (' + (file.size / 1048576).toFixed(1).replace('.', ',') + ' MB). Maksimal 2 MB supaya halaman masuk tetap cepat.', 'danger');
+                inp.value = ''; return;
+            }
+
             box.innerHTML = '<span class="text-primary"><i class="fas fa-spinner fa-spin me-1"></i>Memproses...</span>';
             const reader = new FileReader();
             reader.onload = function (e) {
                 // foto latar perlu lebih besar daripada logo atau tanda tangan
                 const lebarMaks = kunci === 'LATAR_LOGIN' ? 1600 : 600;
-                kecilkanGambar(e.target.result, lebarMaks, function (kecil) {
+                const kirim = function (kecil) {
                     box.innerHTML = '<span class="text-primary"><i class="fas fa-spinner fa-spin me-1"></i>Mengunggah...</span>';
                     server().withSuccessHandler(res => {
                         tampilkanAset(kunci, res.dataUri);
@@ -2396,7 +2403,9 @@
                         toast('Gagal mengunggah: ' + err.message, 'danger');
                         inp.value = '';
                     }).simpanAset(kunci, kecil, file.name);
-                }, kunci === 'LATAR_LOGIN');
+                };
+                if (gifLatar) kirim(e.target.result);
+                else kecilkanGambar(e.target.result, lebarMaks, kirim, kunci === 'LATAR_LOGIN');
             };
             reader.onerror = function () { tampilkanAset(kunci, ''); toast('File tidak bisa dibaca.', 'danger'); };
             reader.readAsDataURL(file);
