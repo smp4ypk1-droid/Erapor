@@ -1,0 +1,12 @@
+# Kredensial clasp — JANGAN PERNAH diunggah ke GitHub
+.clasprc.json
+*.clasprc.json
+credentials.json
+token.json
+
+# Lain-lain
+node_modules/
+.DS_Store
+Thumbs.db
+*.log
+.env
