@@ -252,7 +252,7 @@ function cekGambar_(url) {
 // ==========================================
 
 const _UKURAN_BAGIAN = 40000;   // karakter per sel
-const _KUNCI_ASET = ['LOGO', 'TTD_KEPSEK', 'STEMPEL'];
+const _KUNCI_ASET = ['LOGO', 'TTD_KEPSEK', 'STEMPEL', 'LATAR_LOGIN'];
 
 function _sheetAset_() {
   const ss = _ss_();

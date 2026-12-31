@@ -2337,14 +2337,25 @@
         }
 
         /** Mengecilkan gambar di browser sebelum dikirim, supaya upload ringan. */
-        function kecilkanGambar(dataUri, maksLebar, cb) {
+        function kecilkanGambar(dataUri, maksLebar, cb, foto) {
             const img = new Image();
             img.onload = function () {
                 let w = img.width, h = img.height;
                 if (w > maksLebar) { h = Math.round(h * maksLebar / w); w = maksLebar; }
                 const c = document.createElement('canvas'); c.width = w; c.height = h;
                 c.getContext('2d').drawImage(img, 0, 0, w, h);
-                try { cb(c.toDataURL('image/png')); } catch (e) { cb(dataUri); }
+                let hasil = dataUri;
+                try {
+                    if (foto) {
+                        // Foto disimpan sebagai JPEG dan mutunya diturunkan sampai sekitar 400 KB.
+                        // Logo dan tanda tangan tetap PNG supaya latar transparannya utuh.
+                        for (let mutu = 0.82; mutu >= 0.3; mutu -= 0.1) {
+                            hasil = c.toDataURL('image/jpeg', mutu);
+                            if (hasil.length <= 540000) break;
+                        }
+                    } else hasil = c.toDataURL('image/png');
+                } catch (e) { hasil = dataUri; }
+                cb(hasil);
             };
             img.onerror = function () { cb(dataUri); };
             img.src = dataUri;
@@ -2365,6 +2376,7 @@
             const inp = document.getElementById('file-' + kunci);
             const file = inp.files && inp.files[0]; if (!file) return;
             const box = document.getElementById('prev-' + kunci);
+            const sebelumnya = asetSaatIni[kunci] || '';
             if (!ada()) { toast('Tidak terhubung server.', 'danger'); return; }
             if (file.size > 8 * 1024 * 1024) { toast('File terlalu besar (maksimal 8 MB).', 'danger'); inp.value = ''; return; }
 
@@ -2380,11 +2392,11 @@
                         toast(res.pesan);
                         inp.value = '';
                     }).withFailureHandler(err => {
-                        tampilkanAset(kunci, '');
+                        tampilkanAset(kunci, sebelumnya);
                         toast('Gagal mengunggah: ' + err.message, 'danger');
                         inp.value = '';
                     }).simpanAset(kunci, kecil, file.name);
-                });
+                }, kunci === 'LATAR_LOGIN');
             };
             reader.onerror = function () { tampilkanAset(kunci, ''); toast('File tidak bisa dibaca.', 'danger'); };
             reader.readAsDataURL(file);
