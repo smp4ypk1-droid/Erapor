@@ -1,25 +1,23 @@
 /**
- * Pintu masuk aplikasi web.
- *
- * PENTING: berkas ini HANYA berisi doGet() dan include().
- * Seluruh logika aplikasi ada di Code.gs. Jangan menempelkan isi Code.gs
- * ke sini — Apps Script memakai satu ruang nama bersama, sehingga
- * deklarasi yang sama di dua berkas menimbulkan galat
- * "Identifier 'SPREADSHEET_ID' has already been declared".
- *
- * Bila doGet() milik Anda di proyek yang berjalan berbeda dari ini,
- * pakai milik Anda: timpa isi berkas ini dengan versi Anda sebelum
- * melakukan push pertama.
+ * ENTRY POINT WEB APP
+ * Semua otentikasi ditangani di sisi client (Index.html) via verifikasiLogin(email),
+ * BUKAN di sini. Ini penting karena Session.getActiveUser().getEmail() tidak bisa
+ * diandalkan untuk akun di luar domain Google Workspace pemilik script
+ * (misalnya guru/orang tua yang login dengan akun Gmail pribadi).
  */
 function doGet(e) {
-  return HtmlService.createTemplateFromFile('Index')
-    .evaluate()
-    .setTitle('E-Rapor SMP Kristen 1 YPK')
-    .addMetaTag('viewport', 'width=device-width, initial-scale=1')
-    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+  var template = HtmlService.createTemplateFromFile('Index');
+
+  return template.evaluate()
+      .setTitle('E-Rapor Bulanan - SMP Kristen 1 YPK')
+      .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL)
+      .addMetaTag('viewport', 'width=device-width, initial-scale=1');
 }
 
-/** Menyisipkan berkas lain ke dalam HTML, dipakai bila template dipecah. */
+/**
+ * Fungsi pembantu untuk memuat file HTML modular (CSS/JS terpisah).
+ * Contoh penggunaan di Index.html: <?!= include('Style'); ?>
+ */
 function include(filename) {
   return HtmlService.createHtmlOutputFromFile(filename).getContent();
 }

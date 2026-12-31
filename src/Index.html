@@ -124,7 +124,7 @@
                 <div class="mb-3"><label class="form-label fw-bold">Tahun Ajaran</label><select id="login-ta" class="form-select" required><option value="2025/2026">2025/2026</option><option value="2026/2027" selected>2026/2027</option><option value="2027/2028">2027/2028</option></select></div>
                 <div class="mb-4"><label class="form-label fw-bold">Semester</label><select id="login-semester" class="form-select" required><option value="Ganjil">Ganjil</option><option value="Genap">Genap</option></select></div>
                 <button type="submit" id="btn-login" class="btn btn-primary w-100 py-2 fw-bold"><i class="fas fa-arrow-right me-2"></i>Lanjut</button>
-                <p class="text-muted text-center mt-3 mb-0" style="font-size:12px;"><i class="fas fa-shield-halved me-1"></i>Akun Admin dilindungi password dan kode OTP.</p>
+                <p class="text-muted text-center mt-3 mb-0" style="font-size:12px;"><i class="fas fa-shield-halved me-1"></i>Kode masuk dikirim ke email Anda. Akun Admin juga memakai password.</p>
             </form>
 
             <!-- LANGKAH 2: PASSWORD ADMIN -->
@@ -937,6 +937,47 @@
         };
 
         function ada() { return typeof google !== 'undefined' && google.script && google.script.run; }
+
+        // Fungsi yang boleh dipanggil sebelum masuk. Selain ini semuanya lewat
+        // api(), yang memeriksa sesi dan izin peran di server.
+        const TANPA_SESI = ['getTampilanLogin', 'cekAkunLogin', 'mintaOtpMasuk', 'loginAdmin', 'mintaOtpPassword',
+            'simpanPasswordLewatOtp', 'verifikasiOtpLogin', 'verifikasiSesi', 'logoutSesi', 'gantiPasswordAdmin'];
+
+        /** Pengganti google.script.run dengan cara pakai yang sama; token sesi disertakan otomatis. */
+        function server() {
+            let ok = null, gagal = null;
+            const p = new Proxy({}, {
+                get(_, nama) {
+                    if (nama === 'withSuccessHandler') return f => { ok = f; return p; };
+                    if (nama === 'withFailureHandler') return f => { gagal = f; return p; };
+                    return (...args) => {
+                        const tokenKirim = tokenSesi;
+                        const jalan = google.script.run
+                            .withSuccessHandler(h => { if (ok) ok(h); })
+                            .withFailureHandler(e => {
+                                const pesan = (e && e.message) ? e.message : String(e);
+                                const habis = pesan.indexOf('SESI_BERAKHIR') !== -1;
+                                if (habis && tokenKirim === tokenSesi) sesiHabis();
+                                if (gagal) gagal(habis ? { message: 'Sesi sudah berakhir. Silakan masuk kembali.' } : e);
+                            });
+                        if (TANPA_SESI.indexOf(nama) !== -1) jalan[nama](...args);
+                        else jalan.api(tokenSesi, nama, args);
+                    };
+                }
+            });
+            return p;
+        }
+
+        /** Sesi habis di tengah pemakaian: kembali ke layar masuk, cukup sekali. */
+        function sesiHabis() {
+            if (!tokenSesi) return;
+            tokenSesi = '';
+            if (timerAutoRefresh) clearInterval(timerAutoRefresh);
+            hapusSesiLokal(); bersihkanTokenDiAlamat();
+            document.getElementById('app-layout').style.display = 'none';
+            document.getElementById('login-screen').style.display = 'flex';
+            tampilLangkah('email');
+        }
         /** Menetralkan karakter HTML agar isi sel tidak merusak tabel. */
         function escHtml(v) {
             return (v === null || v === undefined ? '' : v.toString())
@@ -980,15 +1021,15 @@
 
         function refreshDashboard() {
             if (!ada()) return;
-            google.script.run.withSuccessHandler(renderDashboard).withFailureHandler(e => toast('Gagal memuat dashboard: ' + e.message, 'danger')).getDashboardData();
+            server().withSuccessHandler(renderDashboard).withFailureHandler(e => toast('Gagal memuat dashboard: ' + e.message, 'danger')).getDashboardData();
         }
 
         /** Dipanggil: tombol Refresh, auto-refresh, dan saat tab kembali aktif. */
         function refreshSemua(diam) {
-            if (!ada()) return;
+            if (!ada() || !tokenSesi) return;
             const btn = document.getElementById('btn-refresh');
             if (btn) btn.querySelector('i').classList.add('fa-spin');
-            google.script.run.withSuccessHandler(res => {
+            server().withSuccessHandler(res => {
                 renderDashboard(res.dashboard);
                 terapkanDropdown(res.dropdown);
                 muatDataHalaman(halamanAktif, true);
@@ -1017,7 +1058,7 @@
         // =====================================
         function loadDropdownData() {
             if (!ada()) return;
-            google.script.run.withSuccessHandler(terapkanDropdown).withFailureHandler(e => toast('Gagal memuat dropdown: ' + e.message, 'danger')).getAllDropdownData();
+            server().withSuccessHandler(terapkanDropdown).withFailureHandler(e => toast('Gagal memuat dropdown: ' + e.message, 'danger')).getAllDropdownData();
         }
 
         function terapkanDropdown(data) {
@@ -1370,7 +1411,7 @@
             if (selesai && selesai < mulai) { toast('Tanggal selesai mendahului tanggal mulai.', 'danger'); return; }
             if (!ambil('agenda-id')) document.getElementById('agenda-id').value = 'AGD-' + Date.now().toString().slice(-6);
 
-            google.script.run.withSuccessHandler(res => {
+            server().withSuccessHandler(res => {
                 toast(pesanDari(res));
                 catat('Simpan Agenda', judul);
                 if (res && res.tabel) renderTabel('Agenda', res.tabel);
@@ -1424,7 +1465,7 @@
 
         function muatTampilanLogin() {
             if (!ada()) return;
-            google.script.run.withSuccessHandler(d => {
+            server().withSuccessHandler(d => {
                 if (!d) return;
                 tampilanLogin = d;
                 if (d.waktuServer) {
@@ -1547,7 +1588,15 @@
          * Alamat halaman induk (.../exec) tetap sama, jadi penanda ditaruh di situ
          * memakai google.script.history, dan dibaca kembali lewat google.script.url.
          */
+        // Halaman GitHub Pages yang membingkai aplikasi ikut menyimpan penanda sesi,
+        // sehingga perangkat tetap diingat walau alamatnya dibuka dari awal lagi.
+        const ALAMAT_BINGKAI = 'https://smp4ypk1-droid.github.io';
+        function titipToken(token) {
+            try { window.top.postMessage({ erapor: 'sesi', token: token }, ALAMAT_BINGKAI); } catch (e) { }
+        }
+
         function pasangTokenDiAlamat(token) {
+            titipToken(token);
             try {
                 if (google.script && google.script.history) {
                     google.script.history.replaceState({}, { t: token });
@@ -1556,6 +1605,7 @@
         }
 
         function bersihkanTokenDiAlamat() {
+            titipToken('');
             try {
                 if (google.script && google.script.history) {
                     google.script.history.replaceState({}, {});
@@ -1591,7 +1641,7 @@
             tampilLangkah('memeriksa');
             ambilTokenTersimpan(simpanan => {
                 if (!simpanan || !simpanan.token) { tampilLangkah('email'); return; }
-                google.script.run.withSuccessHandler(profil => {
+                server().withSuccessHandler(profil => {
                     if (profil) {
                         tokenSesi = simpanan.token;
                         simpanSesiLokal(simpanan.token, simpanan.ta || '', simpanan.smt || '');
@@ -1613,26 +1663,30 @@
             if (!ada()) { berhasilLogin({ nama: 'Super Admin', roles: ['Admin'], relasi: { Admin: ['ALL'] }, anak: [], role: 'Admin', relasiUtama: 'ALL' }, loginEmail, loginTa, loginSmt); return; }
 
             const selesai = sibuk('btn-login', 'Memeriksa...');
-            google.script.run.withSuccessHandler(info => {
+            server().withSuccessHandler(info => {
                 selesai();
                 if (!info || !info.ada) { toast('Akses ditolak! Email tidak terdaftar.', 'danger'); return; }
                 loginNama = info.nama || loginEmail;
 
-                if (!info.admin) {    // guru / wali kelas / orang tua: seperti dulu
-                    const selesai2 = sibuk('btn-login', 'Masuk...');
-                    google.script.run.withSuccessHandler(profil => {
-                        selesai2();
-                        if (profil) berhasilLogin(profil, loginEmail, loginTa, loginSmt);
-                        else toast('Akses ditolak! Email tidak terdaftar.', 'danger');
-                    }).withFailureHandler(e => { selesai2(); toast('Error: ' + e.message, 'danger'); }).verifikasiLogin(loginEmail);
-                    return;
-                }
+                if (!info.admin) { mintaKodeMasuk(); return; }    // guru / wali kelas / orang tua
 
                 document.getElementById('pwd-nama').innerText = loginNama;
                 document.getElementById('pwd-email').innerText = loginEmail;
                 if (info.punyaPassword) { tampilLangkah('password'); }
                 else { toast('Password Admin belum dibuat. Kami kirim kode ke email Anda.', 'info'); mintaKodePassword(); }
             }).withFailureHandler(e => { selesai(); toast('Error: ' + e.message, 'danger'); }).cekAkunLogin(loginEmail);
+        }
+
+        /** Guru, wali kelas, dan orang tua: kode ke email, tanpa password. */
+        function mintaKodeMasuk() {
+            const selesai = sibuk('btn-login', 'Mengirim kode...');
+            server().withSuccessHandler(res => {
+                selesai();
+                modeOtp = 'MASUK';
+                const mingguan = document.getElementById('dur-7h'); if (mingguan) mingguan.checked = true;
+                siapkanLayarOtp(res.emailSamar);
+                toast('Kode masuk dikirim ke email Anda.');
+            }).withFailureHandler(e => { selesai(); toast(e.message, 'danger'); }).mintaOtpMasuk(loginEmail);
         }
 
         function kembaliKeEmail(event) {
@@ -1647,7 +1701,7 @@
             event.preventDefault();
             const sandi = document.getElementById('login-password').value;
             const selesai = sibuk('btn-password', 'Memeriksa...');
-            google.script.run.withSuccessHandler(res => {
+            server().withSuccessHandler(res => {
                 selesai();
                 modeOtp = 'LOGIN';
                 siapkanLayarOtp(res.emailSamar);
@@ -1659,7 +1713,7 @@
 
         function mintaKodePassword() {
             const selesai = sibuk('btn-password', 'Mengirim kode...');
-            google.script.run.withSuccessHandler(res => {
+            server().withSuccessHandler(res => {
                 selesai();
                 modeOtp = 'PASSWORD';
                 siapkanLayarOtp(res.emailSamar);
@@ -1695,7 +1749,7 @@
                 if (baru.length < 8) { toast('Password baru minimal 8 karakter.', 'danger'); return; }
                 if (baru !== ulang) { toast('Ulangi password tidak sama.', 'danger'); return; }
                 const selesai = sibuk('btn-otp', 'Menyimpan...');
-                google.script.run.withSuccessHandler(res => {
+                server().withSuccessHandler(res => {
                     selesai();
                     toast(res.pesan);
                     masukDenganSesi(res);
@@ -1704,7 +1758,7 @@
             }
 
             const selesai = sibuk('btn-otp', 'Memverifikasi...');
-            google.script.run.withSuccessHandler(res => {
+            server().withSuccessHandler(res => {
                 selesai();
                 masukDenganSesi(res);
             }).withFailureHandler(e => { selesai(); toast(e.message, 'danger'); }).verifikasiOtpLogin(loginEmail, kode, durasi);
@@ -1737,6 +1791,7 @@
             if (event) event.preventDefault();
             if (jedaKirimUlang > 0) return;
             if (modeOtp === 'PASSWORD') { mintaKodePassword(); return; }
+            if (modeOtp === 'MASUK') { mintaKodeMasuk(); return; }
             toast('Masukkan password lagi untuk meminta kode baru.', 'info');
             tampilLangkah('password');
         }
@@ -1755,7 +1810,7 @@
             const ulang = document.getElementById('gp-ulang').value;
             if (baru.length < 8) { toast('Password baru minimal 8 karakter.', 'danger'); return; }
             if (baru !== ulang) { toast('Ulangi password tidak sama.', 'danger'); return; }
-            google.script.run.withSuccessHandler(res => {
+            server().withSuccessHandler(res => {
                 toast(pesanDari(res));
                 tokenSesi = res.token;
                 simpanSesiLokal(res.token, loginTa, loginSmt);
@@ -1769,6 +1824,7 @@
             hentikanDetakLogin();      // jam dan hitung mundur tidak perlu berjalan lagi
             document.getElementById('login-screen').style.display = 'none'; document.getElementById('app-layout').style.display = 'block';
 
+            Object.keys(cacheTabel).forEach(k => delete cacheTabel[k]);   // jangan tampilkan tabel milik pengguna sebelumnya
             currentUserRoles = userData.roles || [userData.role];
             currentUserRelasiPer = userData.relasi || {};
             anakOrtu = userData.anak || [];
@@ -1791,7 +1847,7 @@
             siapkanPilihanAnak();
 
             if (ada()) {
-                google.script.run.withSuccessHandler(res => {
+                server().withSuccessHandler(res => {
                     renderDashboard(res.dashboard);
                     terapkanDropdown(res.dropdown);
                 }).withFailureHandler(e => toast('Gagal memuat data awal: ' + e.message, 'danger')).getRefreshBundle();
@@ -1807,7 +1863,7 @@
             const mInfo = document.getElementById('menu-info-sesi');
             if (mGanti) mGanti.style.display = adminLogin ? 'block' : 'none';
             if (!mInfo) return;
-            if (!adminLogin || !userData.sesiSampai) { mInfo.style.display = 'none'; return; }
+            if (!tokenSesi || !userData.sesiSampai) { mInfo.style.display = 'none'; return; }
             const sampai = new Date(Number(userData.sesiSampai));
             document.getElementById('teks-info-sesi').innerText =
                 'Sesi aktif sampai ' + sampai.toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' });
@@ -1817,13 +1873,13 @@
         /** Mencatat aktivitas ke DB_Log — dikirim tanpa menunggu balasan. */
         function catat(aksi, keterangan) {
             if (!ada() || !currentUserEmail) return;
-            try { google.script.run.catatAktivitas(currentUserEmail, currentUserRoles.join(', '), aksi, keterangan || ''); } catch (e) { }
+            try { server().catatAktivitas(currentUserEmail, currentUserRoles.join(', '), aksi, keterangan || ''); } catch (e) { }
         }
 
         function prosesLogout() {
             if (!confirm("Keluar dari sistem?")) return;
             catat('Logout', '');
-            if (ada() && tokenSesi) { try { google.script.run.logoutSesi(tokenSesi); } catch (e) { } }
+            if (ada() && tokenSesi) { try { server().logoutSesi(tokenSesi); } catch (e) { } }
             hapusSesiLokal(); bersihkanTokenDiAlamat(); tokenSesi = '';
             if (timerAutoRefresh) clearInterval(timerAutoRefresh);
             currentUserRoles = []; currentUserRelasiPer = {}; anakOrtu = []; currentUserEmail = '';
@@ -1882,7 +1938,7 @@
             // lalu data terbaru dari server menimpanya begitu tiba.
             if (cacheTabel[tipeForm]) renderTabel(tipeForm, cacheTabel[tipeForm]);
             else if (!diam) c.innerHTML = '<div class="text-center text-muted py-3"><i class="fas fa-spinner fa-spin"></i> Memuat data...</div>';
-            google.script.run
+            server()
                 .withSuccessHandler(data => renderTabel(tipeForm, data))
                 .withFailureHandler(e => { if (!cacheTabel[tipeForm]) c.innerHTML = '<div class="alert alert-danger">Gagal memuat data: ' + e.message + '</div>'; })
                 .getModulData(tipeForm, currentUserEmail);
@@ -2043,7 +2099,7 @@
 
             if (tipeForm === 'Pengguna') {
                 // Ambil SEMUA peran milik email ini, bukan hanya baris yang diklik
-                google.script.run.withSuccessHandler(d => { isiFormPengguna(d); })
+                server().withSuccessHandler(d => { isiFormPengguna(d); })
                     .withFailureHandler(e => toast('Gagal memuat pengguna: ' + e.message, 'danger'))
                     .getPenggunaDetail(rowData[0]);
                 form.querySelector('button[type="submit"]').innerHTML = '<i class="fas fa-save me-2"></i>Update Pengguna';
@@ -2090,7 +2146,7 @@
             const identitas = identitasBaris(tipeForm, rowData);
             if (!confirm('Hapus data: ' + labelIdentitas(identitas) + ' ?')) return;
             document.getElementById('tabel-' + tipeForm).innerHTML = '<div class="text-center text-danger py-3"><i class="fas fa-spinner fa-spin"></i> Menghapus...</div>';
-            google.script.run.withSuccessHandler(res => {
+            server().withSuccessHandler(res => {
                 toast(pesanDari(res));
                 catat('Hapus ' + tipeForm, labelIdentitas(identitas));
                 if (res && res.tabel) renderTabel(tipeForm, res.tabel);
@@ -2121,7 +2177,7 @@
             tombol.forEach(b => b.disabled = true);
             tombol[0].innerHTML = '<i class="fas fa-spinner fa-spin me-1"></i>Meminta AI...';
 
-            google.script.run.withSuccessHandler(res => {
+            server().withSuccessHandler(res => {
                 tombol.forEach(b => b.disabled = false); tombol[0].innerHTML = semula;
                 toast(pesanDari(res));
                 catat('Deskripsi AI', r.kelas + (mapel ? ' / ' + mapel : '') + ' — ' + (res.dibuat || 0) + ' deskripsi');
@@ -2140,7 +2196,7 @@
             const kotak = document.getElementById('hasil-uji-ai');
             kotak.style.display = 'block';
             kotak.innerHTML = '<div class="alert alert-light border mb-0"><i class="fas fa-spinner fa-spin me-2"></i>Menghubungi Gemini dengan tiap API Key...</div>';
-            google.script.run.withSuccessHandler(res => {
+            server().withSuccessHandler(res => {
                 let h = `<div class="alert ${res.ok ? 'alert-success' : 'alert-danger'} mb-0">`
                     + `<b>Model: ${escHtml(res.model)}</b> &middot; batas ${res.maks} karakter<hr class="my-2">`;
                 res.hasil.forEach(x => {
@@ -2162,7 +2218,7 @@
             const mapel = r.mode === 'SATU' ? r.mapel[0] : '';
             if (!confirm('Hapus deskripsi AI untuk kelas ' + r.kelas + (mapel ? ' pada ' + mapel : ' (seluruh mata pelajaran)') + '?\n\n'
                 + 'Deskripsi akan kembali disusun otomatis dari teks Tujuan Pembelajaran.')) return;
-            google.script.run.withSuccessHandler(res => { toast(pesanDari(res)); muatRekap(); })
+            server().withSuccessHandler(res => { toast(pesanDari(res)); muatRekap(); })
                 .withFailureHandler(e => toast(e.message, 'danger'))
                 .hapusDeskripsiAI({ email: currentUserEmail, kelas: r.kelas, mapel: mapel });
         }
@@ -2260,7 +2316,7 @@
                 document.querySelectorAll('#form-PengaturanRapor .inp-kop').forEach(el => { el.addEventListener('input', perbaruiPratinjauKop); el.addEventListener('change', perbaruiPratinjauKop); });
                 listenerPosisiSiap = true;
             }
-            google.script.run.withSuccessHandler(p => {
+            server().withSuccessHandler(p => {
                 if (!p) return;
                 const form = document.getElementById('form-PengaturanRapor');
                 Object.keys(p).forEach(k => { const el = form.querySelector(`[name="${k}"]`); if (el && p[k] !== '') el.value = p[k]; });
@@ -2319,7 +2375,7 @@
                 const lebarMaks = kunci === 'LATAR_LOGIN' ? 1600 : 600;
                 kecilkanGambar(e.target.result, lebarMaks, function (kecil) {
                     box.innerHTML = '<span class="text-primary"><i class="fas fa-spinner fa-spin me-1"></i>Mengunggah...</span>';
-                    google.script.run.withSuccessHandler(res => {
+                    server().withSuccessHandler(res => {
                         tampilkanAset(kunci, res.dataUri);
                         toast(res.pesan);
                         inp.value = '';
@@ -2336,14 +2392,14 @@
 
         function hapusAsetUI(kunci) {
             if (!confirm('Hapus gambar ini?')) return;
-            google.script.run.withSuccessHandler(res => { tampilkanAset(kunci, ''); toast(res.pesan); })
+            server().withSuccessHandler(res => { tampilkanAset(kunci, ''); toast(res.pesan); })
                 .withFailureHandler(e => toast('Gagal hapus: ' + e.message, 'danger'))
                 .hapusAset(kunci);
         }
 
         function muatAset() {
             if (!ada()) return;
-            google.script.run.withSuccessHandler(a => {
+            server().withSuccessHandler(a => {
                 if (!a) return;
                 tampilkanAset('LOGO', a.LOGO); tampilkanAset('TTD_KEPSEK', a.TTD_KEPSEK);
                 tampilkanAset('STEMPEL', a.STEMPEL); tampilkanAset('LATAR_LOGIN', a.LATAR_LOGIN);
@@ -2440,7 +2496,7 @@
             if (barisPenggunaMassal.length === 0) { toast('Tidak ada baris yang siap disimpan.', 'danger'); return; }
             const tombol = document.getElementById('btn-simpan-massal-pengguna');
             tombol.innerHTML = '<i class="fas fa-spinner fa-spin me-2"></i>Menyimpan...'; tombol.disabled = true;
-            google.script.run.withSuccessHandler(res => {
+            server().withSuccessHandler(res => {
                 toast(pesanDari(res));
                 catat('Tambah pengguna massal', barisPenggunaMassal.length + ' baris');
                 if (res && res.tabel) renderTabel('Pengguna', res.tabel);
@@ -2458,7 +2514,7 @@
             const rowData = barisTabel('Pengguna', idx); if (!rowData) return;
             const email = rowData[0];
             if (!confirm('Hapus akun ' + email + ' beserta SELURUH perannya?')) return;
-            google.script.run.withSuccessHandler(res => {
+            server().withSuccessHandler(res => {
                 toast(pesanDari(res));
                 catat('Hapus Pengguna', email + ' (semua peran)');
                 if (res && res.tabel) renderTabel('Pengguna', res.tabel);
@@ -2470,7 +2526,7 @@
             if (!ada()) return;
             const kotak = document.getElementById('tabel-log');
             kotak.innerHTML = '<div class="text-center text-muted py-3"><i class="fas fa-spinner fa-spin"></i> Memuat log...</div>';
-            google.script.run.withSuccessHandler(data => {
+            server().withSuccessHandler(data => {
                 if (!data || data.length === 0) { kotak.innerHTML = '<div class="alert alert-light border mb-0">Belum ada aktivitas tercatat.</div>'; return; }
                 let html = '<div class="table-responsive"><table class="table table-sm table-bordered table-hover align-middle" style="font-size:13px;"><thead class="table-dark"><tr><th width="18%">Waktu</th><th width="22%">Email</th><th width="18%">Peran</th><th width="17%">Aksi</th><th>Keterangan</th></tr></thead><tbody>';
                 data.forEach(r => { html += `<tr><td>${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td><td>${r[3]}</td><td>${r[4]}</td></tr>`; });
@@ -2497,7 +2553,7 @@
             const mapel = document.getElementById('kr-mapel').value;
             if (!mapel) { toast('Pilih mata pelajaran dulu.', 'danger'); return; }
             const kelas = document.getElementById('kr-kelas').value;
-            google.script.run.withSuccessHandler(a => { isiAturanMapel(a); document.getElementById('card-katrol').style.display = 'block'; })
+            server().withSuccessHandler(a => { isiAturanMapel(a); document.getElementById('card-katrol').style.display = 'block'; })
                 .withFailureHandler(e => toast(e.message, 'danger'))
                 .getKatrolMapel(currentUserEmail, mapel, kelas);
         }
@@ -2586,7 +2642,7 @@
                 katrol_an_mode: document.getElementById('kr-an-mode').value, katrol_an_nilai: amb('kr-an-nilai'),
                 lingkup: lingkup, daftar_nis: daftar
             };
-            google.script.run.withSuccessHandler(res => {
+            server().withSuccessHandler(res => {
                 toast(pesanDari(res));
                 catat('Simpan katrol mapel', data.mapel + ' / ' + data.kelas);
                 if (res.aturan) isiAturanMapel(res.aturan);
@@ -2597,7 +2653,7 @@
         function hapusAturanMapel() {
             if (!aturanMapelAktif) return;
             if (!confirm('Hapus aturan khusus untuk ' + aturanMapelAktif.mapel + ' (' + aturanMapelAktif.kelas + ')? Mapel ini akan kembali mengikuti pengaturan Admin.')) return;
-            google.script.run.withSuccessHandler(res => {
+            server().withSuccessHandler(res => {
                 toast(pesanDari(res));
                 catat('Hapus katrol mapel', aturanMapelAktif.mapel);
                 if (res.aturan) isiAturanMapel(res.aturan);
@@ -2610,7 +2666,7 @@
             if (!ada()) return;
             const kotak = document.getElementById('kr-daftar');
             kotak.innerHTML = '<div class="text-center text-muted py-3"><i class="fas fa-spinner fa-spin"></i> Memuat...</div>';
-            google.script.run.withSuccessHandler(d => {
+            server().withSuccessHandler(d => {
                 if (!d || d.length === 0) { kotak.innerHTML = '<div class="alert alert-light border mb-0">Belum ada aturan khusus. Semua mapel mengikuti pengaturan Admin.</div>'; return; }
                 let h = '<table class="table table-sm table-bordered table-hover align-middle" style="font-size:13px;"><thead class="table-dark"><tr><th>Mata Pelajaran</th><th>Kelas</th><th class="text-center">Bobot F/S/A</th><th class="text-center">Komponen dikatrol</th><th class="text-center">Lingkup</th><th>Diatur oleh</th></tr></thead><tbody>';
                 d.forEach(a => {
@@ -2668,7 +2724,7 @@
             document.getElementById('card-rekap').style.display = 'block';
             document.getElementById('card-rekap-deskripsi').style.display = 'none';
             document.getElementById('container-rekap').innerHTML = '<div class="text-center py-4"><i class="fas fa-spinner fa-spin fa-2x text-primary"></i></div>';
-            google.script.run.withSuccessHandler(renderRekap)
+            server().withSuccessHandler(renderRekap)
                 .withFailureHandler(e => { document.getElementById('container-rekap').innerHTML = '<div class="alert alert-danger mb-0">' + e.message + '</div>'; })
                 .getRekapNilai(opsi);
         }
@@ -2834,7 +2890,7 @@
             const kotak = document.getElementById('container-koku');
             document.getElementById('card-koku').style.display = 'block';
             kotak.innerHTML = '<div class="text-center text-muted py-3"><i class="fas fa-spinner fa-spin"></i> Memuat data...</div>';
-            google.script.run.withSuccessHandler(d => { kokuTerakhir = d; renderKokurikuler(d); })
+            server().withSuccessHandler(d => { kokuTerakhir = d; renderKokurikuler(d); })
                 .withFailureHandler(e => { kotak.innerHTML = '<div class="alert alert-danger mb-0">Gagal memuat: ' + escHtml(e.message) + '</div>'; })
                 .getKokurikuler(kelas, semester);
         }
@@ -2942,7 +2998,7 @@
 
         function kirimKokurikuler(baris, sesudah) {
             const d = kokuTerakhir;
-            google.script.run.withSuccessHandler(res => {
+            server().withSuccessHandler(res => {
                 toast(pesanDari(res));
                 catat('Simpan Kokurikuler', d.kelas + ' ' + d.semester + ' — ' + baris.length + ' siswa');
                 if (res && res.data) { kokuTerakhir = res.data; renderKokurikuler(res.data); }
@@ -2956,7 +3012,7 @@
             const kelas = document.getElementById('koku-kelas').value;
             const semester = document.getElementById('koku-semester').value;
             if (!kelas) { toast('Pilih kelas dulu.', 'danger'); return; }
-            google.script.run.withSuccessHandler(t => {
+            server().withSuccessHandler(t => {
                 try {
                     const aoa = [
                         ['TEMPLATE KOKURIKULER — Kelas ' + t.kelas + ' Semester ' + t.semester],
@@ -3084,7 +3140,7 @@
                 el.focus(); return;
             }
             el.classList.remove('gagal'); el.classList.add('sedang-simpan');
-            google.script.run.withSuccessHandler(res => {
+            server().withSuccessHandler(res => {
                 el.classList.remove('sedang-simpan'); el.classList.add('tersimpan');
                 setTimeout(() => el.classList.remove('tersimpan'), 1500);
                 el.dataset.awal = nilai;
@@ -3174,7 +3230,7 @@
         function isiMapingOtomatisUI() {
             const kelas = document.getElementById('maping-kelas-otomatis').value;
             if (!confirm('Tambahkan seluruh mata pelajaran dari Data Mapel ke pemetaan kelas ' + kelas + '?\n\nMapel yang sudah dipetakan di kelas ini akan dilewati.')) return;
-            google.script.run.withSuccessHandler(res => {
+            server().withSuccessHandler(res => {
                 toast(pesanDari(res));
                 if (res && res.tabel) renderTabel('Maping', res.tabel);
                 setTimeout(() => bukaLaciMapel(kelas), 60);
@@ -3221,7 +3277,7 @@
             const opsi = { email: currentUserEmail, kelas: kelas, mapel: mapel, tp_asal: tpAsal, bulan_asal: bulanAsal,
                 tp_tujuan: tpTujuan, bulan_tujuan: bulanTujuan, timpa: timpa };
 
-            google.script.run.withSuccessHandler(pra => {
+            server().withSuccessHandler(pra => {
                 if (!pra || !pra.jumlah) { toast('Tidak ada nilai pada TP ' + tpAsal + ' bulan ' + bulanAsal + '.', 'info'); return; }
                 let pesan = 'Pindahkan ' + pra.jumlah + ' nilai\n\n'
                     + 'dari : TP ' + tpAsal + ' — ' + bulanAsal + ' (' + semesterDariBulan(bulanAsal) + ')\n'
@@ -3230,7 +3286,7 @@
                 if (pra.bentrok > 0) pesan += '\n\n' + pra.bentrok + ' siswa sudah punya nilai di tujuan'
                     + (timpa ? ' dan akan DITIMPA.' : '. Centang "timpa" dulu bila ingin diganti.');
                 if (!confirm(pesan)) return;
-                google.script.run.withSuccessHandler(res => {
+                server().withSuccessHandler(res => {
                     toast(pesanDari(res));
                     catat('Pindah nilai formatif', mapel + ' ' + tpAsal + '/' + bulanAsal + ' -> ' + tpTujuan + '/' + bulanTujuan);
                     if (document.getElementById('card-tabel-nilai').style.display !== 'none') loadTabelNilai();
@@ -3263,7 +3319,7 @@
             const nama = k => k === 'AG' ? 'Asesmen Akhir Semester Ganjil' : 'Asesmen Akhir Semester Genap';
             const opsi = { email: currentUserEmail, kelas: kelas, mapel: mapel, dari: dari, ke: ke, mode: mode, timpa: timpa };
 
-            google.script.run.withSuccessHandler(pra => {
+            server().withSuccessHandler(pra => {
                 if (!pra || !pra.jumlah) { toast('Tidak ada nilai yang bisa dipindah.', 'info'); return; }
                 let pesan = (mode === 'TUKAR' ? 'Tukar ' : 'Pindahkan ') + pra.jumlah + ' nilai\n\n'
                     + (mode === 'TUKAR' ? nama(dari) + '  <->  ' + nama(ke) : nama(dari) + '  ->  ' + nama(ke))
@@ -3271,7 +3327,7 @@
                 if (pra.bentrok > 0) pesan += '\n\n' + pra.bentrok + ' siswa sudah punya nilai di tujuan'
                     + (timpa ? ' dan akan DITIMPA.' : '. Centang "timpa" dulu bila ingin diganti.');
                 if (!confirm(pesan)) return;
-                google.script.run.withSuccessHandler(res => {
+                server().withSuccessHandler(res => {
                     toast(pesanDari(res));
                     catat('Pindah nilai asesmen', mapel + ' ' + dari + ' -> ' + ke + ' (' + mode + ')');
                     if (document.getElementById('card-tabel-sts').style.display !== 'none') loadTabelSts();
@@ -3301,7 +3357,7 @@
             const opsi = { email: currentUserEmail, kelas: r.kelas, mapel: mapel, id_tp: idTp, sasaran: sasaran,
                 tipe: r.tipe, bulan_mulai: r.bulanMulai || 'Juli', bulan_akhir: r.bulanAkhir || 'Juni' };
 
-            google.script.run.withSuccessHandler(pra => {
+            server().withSuccessHandler(pra => {
                 const jumlah = pra && pra.jumlah ? pra.jumlah : 0;
                 if (jumlah === 0) { toast('Tidak ada nilai yang cocok untuk dihapus.', 'info'); return; }
                 const apa = NAMA_SASARAN[sasaran] + (idTp ? ' ' + idTp : '');
@@ -3309,7 +3365,7 @@
                 if (!confirm('Hapus ' + apa + ' pada ' + mapel + ' kelas ' + r.kelas + ' (' + periode + ')?\n\n'
                     + jumlah + ' data akan dihapus dan tidak bisa dikembalikan.')) return;
 
-                google.script.run.withSuccessHandler(res => {
+                server().withSuccessHandler(res => {
                     toast(pesanDari(res));
                     catat('Hapus nilai', mapel + ' / ' + apa + ' / ' + r.kelas);
                     muatRekap();
@@ -3556,7 +3612,7 @@
             const kelas = document.getElementById('filter-kelas-ekstra').value; const ekskul = document.getElementById('filter-nama-ekstra').value; const bulan = document.getElementById('filter-bulan-ekstra').value;
             if (!kelas || !ekskul) { toast('Pilih Kelas dan Ekstrakurikuler dulu.', 'danger'); return; }
             document.getElementById('container-tabel-ekstra').innerHTML = '<div class="text-center py-4"><i class="fas fa-spinner fa-spin fa-2x text-primary"></i></div>'; document.getElementById('card-tabel-ekstra').style.display = 'block';
-            google.script.run.withSuccessHandler(renderTabelEkstra).withFailureHandler(e => { document.getElementById('container-tabel-ekstra').innerHTML = '<div class="alert alert-danger">' + e.message + '</div>'; }).getDataUntukFormEkstra(kelas, ekskul, bulan);
+            server().withSuccessHandler(renderTabelEkstra).withFailureHandler(e => { document.getElementById('container-tabel-ekstra').innerHTML = '<div class="alert alert-danger">' + e.message + '</div>'; }).getDataUntukFormEkstra(kelas, ekskul, bulan);
         }
         function renderTabelEkstra(data) {
             const siswaList = data.siswa; const existingGrades = data.grades || {};
@@ -3579,7 +3635,7 @@
                 if (sel.value !== "") { dataNilai.push({ nis: sel.getAttribute('data-nis'), predikat: sel.value, keterangan: inp.value, nama_ekskul: ekskul, bulan: bulan }); }
             });
             if (dataNilai.length === 0) { toast('Belum ada predikat yang dipilih.', 'danger'); return; }
-            google.script.run.withSuccessHandler(res => { toast(pesanDari(res)); catat('Simpan nilai ekskul', ekskul + ' / ' + bulan); loadTabelEkstra(); })
+            server().withSuccessHandler(res => { toast(pesanDari(res)); catat('Simpan nilai ekskul', ekskul + ' / ' + bulan); loadTabelEkstra(); })
                 .withFailureHandler(e => toast('Gagal simpan: ' + e.message, 'danger'))
                 .simpanNilaiEkstraGrid(dataNilai);
         }
@@ -3591,7 +3647,7 @@
             const kelas = document.getElementById('filter-kelas-nilai').value; const mapel = document.getElementById('filter-mapel-nilai').value; const tp = document.getElementById('filter-tp-nilai').value; const bulan = document.getElementById('filter-bulan-nilai').value;
             if (!kelas || !mapel || !tp) { toast('Pastikan Kelas, Mapel, dan TP terisi.', 'danger'); return; }
             document.getElementById('container-tabel-nilai').innerHTML = '<div class="text-center py-4"><i class="fas fa-spinner fa-spin fa-2x text-primary"></i></div>'; document.getElementById('card-tabel-nilai').style.display = 'block';
-            google.script.run.withSuccessHandler(renderTabelNilaiIntra).withFailureHandler(e => { document.getElementById('container-tabel-nilai').innerHTML = '<div class="alert alert-danger">' + e.message + '</div>'; }).getDataUntukFormNilai(kelas, mapel, tp, bulan);
+            server().withSuccessHandler(renderTabelNilaiIntra).withFailureHandler(e => { document.getElementById('container-tabel-nilai').innerHTML = '<div class="alert alert-danger">' + e.message + '</div>'; }).getDataUntukFormNilai(kelas, mapel, tp, bulan);
         }
         function renderTabelNilaiIntra(data) {
             const siswaList = data.siswa; const existingGrades = data.grades || {}; const tpid = document.getElementById('filter-tp-nilai').value;
@@ -3614,7 +3670,7 @@
             btn.innerHTML = '<i class="fas fa-spinner fa-spin me-2"></i>Menyimpan...'; btn.disabled = true; let dataNilai = [];
             document.querySelectorAll('#tabel-input-nilai tbody input').forEach(input => { if (input.value !== "") { dataNilai.push({ nis: input.getAttribute('data-nis'), id_tp: tp, jenis: input.getAttribute('data-jenis'), nilai: input.value, id_mapel: mapel, bulan: bulan }); } });
             if (dataNilai.length === 0) { toast('Belum ada nilai yang diisi.', 'danger'); btn.innerHTML = '<i class="fas fa-save me-2"></i>Simpan Nilai Kelas Ini'; btn.disabled = false; return; }
-            google.script.run.withSuccessHandler(res => {
+            server().withSuccessHandler(res => {
                 toast(pesanDari(res));
                 catat('Simpan nilai formatif', mapel + ' / ' + tp + ' / ' + bulan);
                 btn.innerHTML = '<i class="fas fa-save me-2"></i>Simpan Nilai Kelas Ini'; btn.disabled = false;
@@ -3630,7 +3686,7 @@
             const kelas = document.getElementById('filter-kelas-sts').value; const mapel = document.getElementById('filter-mapel-sts').value;
             if (!kelas || !mapel) { toast('Pilih Kelas dan Mata Pelajaran.', 'danger'); return; }
             document.getElementById('container-tabel-sts').innerHTML = '<div class="text-center py-4"><i class="fas fa-spinner fa-spin fa-2x text-primary"></i></div>'; document.getElementById('card-tabel-sts').style.display = 'block';
-            google.script.run.withSuccessHandler(renderTabelSts).withFailureHandler(e => { document.getElementById('container-tabel-sts').innerHTML = '<div class="alert alert-danger">' + e.message + '</div>'; }).getDataUntukFormSts(kelas, mapel);
+            server().withSuccessHandler(renderTabelSts).withFailureHandler(e => { document.getElementById('container-tabel-sts').innerHTML = '<div class="alert alert-danger">' + e.message + '</div>'; }).getDataUntukFormSts(kelas, mapel);
         }
         function renderTabelSts(data) {
             const siswaList = data.siswa; const existingGrades = data.grades || {};
@@ -3649,7 +3705,7 @@
             const mapel = document.getElementById('filter-mapel-sts').value; let dataNilai = [];
             document.querySelectorAll('#tabel-input-sts tbody input').forEach(input => { if (input.value !== "") { dataNilai.push({ nis: input.getAttribute('data-nis'), jenis: input.getAttribute('data-jenis'), nilai: input.value, id_mapel: mapel }); } });
             if (dataNilai.length === 0) { toast('Belum ada nilai yang diisi.', 'danger'); return; }
-            google.script.run.withSuccessHandler(res => { toast(pesanDari(res)); catat('Simpan nilai STS/SAS', mapel); loadTabelSts(); })
+            server().withSuccessHandler(res => { toast(pesanDari(res)); catat('Simpan nilai STS/SAS', mapel); loadTabelSts(); })
                 .withFailureHandler(e => toast('Gagal simpan: ' + e.message, 'danger'))
                 .simpanNilaiStsMasal(dataNilai);
         }
@@ -3661,13 +3717,13 @@
             const kelas = document.getElementById('filter-kelas-uprak').value; const mapel = document.getElementById('filter-mapel-uprak').value;
             if (!kelas || !mapel) { toast('Pilih Mapel dulu.', 'danger'); return; }
             document.getElementById('container-tabel-uprak').innerHTML = '<div class="text-center py-4"><i class="fas fa-spinner fa-spin fa-2x text-primary"></i></div>';
-            google.script.run.withSuccessHandler(data => renderTabelK9(data, 'uprak', 'Ujian Praktik')).withFailureHandler(e => { document.getElementById('container-tabel-uprak').innerHTML = '<div class="alert alert-danger">' + e.message + '</div>'; }).getDataUntukFormK9(kelas, mapel, 'uprak');
+            server().withSuccessHandler(data => renderTabelK9(data, 'uprak', 'Ujian Praktik')).withFailureHandler(e => { document.getElementById('container-tabel-uprak').innerHTML = '<div class="alert alert-danger">' + e.message + '</div>'; }).getDataUntukFormK9(kelas, mapel, 'uprak');
         }
         function loadTabelUs() {
             const kelas = document.getElementById('filter-kelas-us').value; const mapel = document.getElementById('filter-mapel-us').value;
             if (!kelas || !mapel) { toast('Pilih Mapel dulu.', 'danger'); return; }
             document.getElementById('container-tabel-us').innerHTML = '<div class="text-center py-4"><i class="fas fa-spinner fa-spin fa-2x text-primary"></i></div>';
-            google.script.run.withSuccessHandler(data => renderTabelK9(data, 'us', 'Ujian Sekolah')).withFailureHandler(e => { document.getElementById('container-tabel-us').innerHTML = '<div class="alert alert-danger">' + e.message + '</div>'; }).getDataUntukFormK9(kelas, mapel, 'us');
+            server().withSuccessHandler(data => renderTabelK9(data, 'us', 'Ujian Sekolah')).withFailureHandler(e => { document.getElementById('container-tabel-us').innerHTML = '<div class="alert alert-danger">' + e.message + '</div>'; }).getDataUntukFormK9(kelas, mapel, 'us');
         }
         function renderTabelK9(data, tipe, judul) {
             if (data.siswa.length === 0) { document.getElementById('container-tabel-' + tipe).innerHTML = '<div class="alert alert-warning">Tidak ada siswa.</div>'; return; }
@@ -3684,7 +3740,7 @@
             const mapel = document.getElementById('filter-mapel-' + tipe).value; let dataNilai = [];
             document.querySelectorAll(`#tabel-input-${tipe} tbody input`).forEach(input => { if (input.value !== "") { dataNilai.push({ nis: input.getAttribute('data-nis'), nilai: input.value, id_mapel: mapel, tipe: tipe }); } });
             if (dataNilai.length === 0) { toast('Belum ada nilai yang diisi.', 'danger'); return; }
-            google.script.run.withSuccessHandler(res => { toast(pesanDari(res)); catat('Simpan nilai ' + tipe, mapel); if (tipe === 'uprak') loadTabelUprak(); else loadTabelUs(); })
+            server().withSuccessHandler(res => { toast(pesanDari(res)); catat('Simpan nilai ' + tipe, mapel); if (tipe === 'uprak') loadTabelUprak(); else loadTabelUs(); })
                 .withFailureHandler(e => toast('Gagal simpan: ' + e.message, 'danger'))
                 .simpanK9Masal(dataNilai);
         }
@@ -3696,7 +3752,7 @@
             const kelas = document.getElementById('filter-kelas-presensi').value; const bulan = document.getElementById('filter-bulan-presensi').value;
             if (!kelas || !bulan) { toast('Pilih Kelas dan Bulan.', 'danger'); return; }
             document.getElementById('container-tabel-presensi').innerHTML = '<div class="text-center text-primary py-3"><i class="fas fa-spinner fa-spin"></i> Memuat Siswa...</div>';
-            google.script.run.withSuccessHandler(data => {
+            server().withSuccessHandler(data => {
                 if (data.siswa.length === 0) { document.getElementById('container-tabel-presensi').innerHTML = '<div class="alert alert-warning">Tidak ada siswa.</div>'; return; }
                 let html = '<div class="table-responsive"><table class="table table-bordered table-sm text-center align-middle" id="tabel-input-presensi"><thead class="table-dark"><tr><th>Nama Siswa</th><th>NIS</th><th>Sakit</th><th>Izin</th><th>Alpa</th></tr></thead><tbody>';
                 data.siswa.forEach(s => { let p = data.presensi[s.nis] || { sakit: 0, izin: 0, alpa: 0 }; html += `<tr><td class="text-start">${s.nama}</td><td>${s.nis}</td><td><input type="number" class="form-control form-control-sm pres-sakit" data-nis="${s.nis}" value="${p.sakit}" min="0"></td><td><input type="number" class="form-control form-control-sm pres-izin" data-nis="${s.nis}" value="${p.izin}" min="0"></td><td><input type="number" class="form-control form-control-sm pres-alpa" data-nis="${s.nis}" value="${p.alpa}" min="0"></td></tr>`; });
@@ -3709,7 +3765,7 @@
             const bulan = document.getElementById('filter-bulan-presensi').value; let dataArr = [];
             document.querySelectorAll('#tabel-input-presensi tbody tr').forEach(tr => { let s = tr.querySelector('.pres-sakit'); let i = tr.querySelector('.pres-izin'); let a = tr.querySelector('.pres-alpa'); dataArr.push({ nis: s.getAttribute('data-nis'), bulan: bulan, sakit: s.value, izin: i.value, alpa: a.value }); });
             if (dataArr.length === 0) { toast('Tidak ada data.', 'danger'); return; }
-            google.script.run.withSuccessHandler(res => { toast(pesanDari(res)); catat('Simpan presensi', 'Kelas ' + document.getElementById('filter-kelas-presensi').value + ' / ' + bulan); muatSiswaUntukPresensi(); })
+            server().withSuccessHandler(res => { toast(pesanDari(res)); catat('Simpan presensi', 'Kelas ' + document.getElementById('filter-kelas-presensi').value + ' / ' + bulan); muatSiswaUntukPresensi(); })
                 .withFailureHandler(e => toast('Gagal simpan: ' + e.message, 'danger'))
                 .simpanPresensiMassal(dataArr);
         }
@@ -3718,7 +3774,7 @@
             const kelas = document.getElementById('filter-kelas-catatan').value; const bulan = document.getElementById('filter-bulan-catatan').value;
             if (!kelas || !bulan) { toast('Pilih Kelas dan Bulan.', 'danger'); return; }
             document.getElementById('container-tabel-catatan').innerHTML = '<div class="text-center text-primary py-3"><i class="fas fa-spinner fa-spin"></i> Memuat Siswa...</div>';
-            google.script.run.withSuccessHandler(data => {
+            server().withSuccessHandler(data => {
                 if (data.siswa.length === 0) { document.getElementById('container-tabel-catatan').innerHTML = '<div class="alert alert-warning">Tidak ada siswa.</div>'; return; }
                 let html = '<div class="table-responsive"><table class="table table-bordered table-sm align-middle" id="tabel-input-catatan"><thead class="table-dark text-center"><tr><th width="25%">Nama Siswa</th><th width="15%">NIS</th><th>Catatan Perkembangan</th></tr></thead><tbody>';
                 data.siswa.forEach(s => { let cat = data.catatan[s.nis] || ""; html += `<tr><td>${s.nama}</td><td class="text-center">${s.nis}</td><td><textarea class="form-control form-control-sm cat-wali" data-nis="${s.nis}" rows="2">${cat}</textarea></td></tr>`; });
@@ -3731,7 +3787,7 @@
             const bulan = document.getElementById('filter-bulan-catatan').value; let dataArr = [];
             document.querySelectorAll('#tabel-input-catatan tbody tr').forEach(tr => { let txt = tr.querySelector('.cat-wali'); if (txt.value.trim() !== "") dataArr.push({ nis: txt.getAttribute('data-nis'), bulan: bulan, catatan: txt.value }); });
             if (dataArr.length === 0) { toast('Catatan masih kosong.', 'danger'); return; }
-            google.script.run.withSuccessHandler(res => { toast(pesanDari(res)); catat('Simpan catatan wali', 'Kelas ' + document.getElementById('filter-kelas-catatan').value + ' / ' + bulan); muatSiswaUntukCatatan(); })
+            server().withSuccessHandler(res => { toast(pesanDari(res)); catat('Simpan catatan wali', 'Kelas ' + document.getElementById('filter-kelas-catatan').value + ' / ' + bulan); muatSiswaUntukCatatan(); })
                 .withFailureHandler(e => toast('Gagal simpan: ' + e.message, 'danger'))
                 .simpanCatatanMassal(dataArr);
         }
@@ -3758,7 +3814,7 @@
             if (!ada()) { toast('Mode simulasi UI (tidak terhubung server).', 'info'); btn.innerHTML = originalText; btn.disabled = false; return; }
 
             if (tipeForm === 'Cetak') {
-                const kirimCetak = google.script.run.withSuccessHandler(res => {
+                const kirimCetak = server().withSuccessHandler(res => {
                     let html = `<div class="alert alert-success mt-3"><h5><i class="fas fa-check-circle me-2"></i>Berhasil Diproses</h5><p class="mb-2">${res.pesan}</p><hr>
                                 <a href="data:application/pdf;base64,${res.pdfBase64}" download="${res.fileName}" class="btn btn-success btn-lg mb-3 w-100 fw-bold shadow"><i class="fas fa-download me-2"></i> Unduh File PDF Rapor</a>
                                 <p class="mb-2 fw-bold text-muted">Siswa tercetak:</p><ul class="mb-0 text-muted">`;
@@ -3774,7 +3830,7 @@
 
             if (tipeForm === 'RaporAnak') {
                 dataObject.email_ortu = currentUserEmail;
-                google.script.run.withSuccessHandler(res => {
+                server().withSuccessHandler(res => {
                     if (res.error) {
                         document.getElementById('hasil-rapor-anak').innerHTML = `<div class="alert alert-danger mt-3 fw-bold"><i class="fas fa-lock me-2"></i>${res.pesan}</div>`;
                     } else {
@@ -3788,7 +3844,7 @@
             }
 
             if (tipeForm === 'Backup') {
-                google.script.run.withSuccessHandler(res => {
+                server().withSuccessHandler(res => {
                     toast(pesanDari(res));
                     document.getElementById('hasil-backup').innerHTML = `<div class="alert alert-success"><i class="fas fa-check-circle me-2"></i>${res.pesan}<br><a href="${res.url}" target="_blank" class="fw-bold">Buka file backup</a></div>`;
                     form.reset(); btn.innerHTML = originalText; btn.disabled = false;
@@ -3813,7 +3869,7 @@
                     nama_lengkap: dataObject.nama_lengkap,
                     peran: peran.map(r => ({ role: r, relasi: relasi[r] || [] }))
                 };
-                google.script.run.withSuccessHandler(res => {
+                server().withSuccessHandler(res => {
                     toast(pesanDari(res));
                     catat('Simpan Pengguna', payload.email + ' — ' + peran.join(', '));
                     if (res && res.tabel) renderTabel('Pengguna', res.tabel);
@@ -3825,7 +3881,7 @@
             }
 
             if (tipeForm === 'PengaturanRapor') {
-                google.script.run.withSuccessHandler(res => {
+                server().withSuccessHandler(res => {
                     toast(pesanDari(res));
                     if (res && res.pengaturan) { Object.keys(res.pengaturan).forEach(k => { const el = form.querySelector(`[name="${k}"]`); if (el && res.pengaturan[k] !== '') el.value = res.pengaturan[k]; }); perbaruiPratinjauPosisi(); perbaruiPratinjauKop(); sinkronKatrol(); hitungTotalBobot(); }
                     btn.innerHTML = originalText; btn.disabled = false;
@@ -3834,7 +3890,7 @@
             }
 
             // === DATA MASTER: server mengembalikan tabel + dropdown + dashboard terbaru ===
-            const handler = google.script.run.withSuccessHandler(res => {
+            const handler = server().withSuccessHandler(res => {
                 toast(pesanDari(res));
                 catat('Simpan ' + tipeForm, dataObject._old_id ? 'Ubah data' : 'Data baru');
                 form.reset();
@@ -3858,7 +3914,6 @@
             else if (tipeForm === 'Ekskul') handler.simpanDataEkskul(dataObject);
             else if (tipeForm === 'TP') handler.simpanDataTP(dataObject);
             else if (tipeForm === 'Maping') handler.simpanDataMaping(dataObject);
-            else if (tipeForm === 'Pengguna') handler.simpanDataPengguna(dataObject);
             else { btn.innerHTML = originalText; btn.disabled = false; }
         }
 

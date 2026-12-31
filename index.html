@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>E-Rapor - SMP Kristen 1 YPK</title>
+<style>
+  html,body{margin:0;height:100%;background:#0f2a4a;color:#fff;font-family:system-ui,"Segoe UI",sans-serif}
+  #tunggu{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px}
+  #tunggu a{color:#fff}
+  iframe{position:fixed;inset:0;width:100%;height:100%;border:0}
+</style>
+</head>
+<body>
+<div id="tunggu">
+  <h1 style="font-size:1.6rem;margin:0 0 8px">E-Rapor SMP Kristen 1 YPK</h1>
+  <p>Membuka aplikasi&hellip;</p>
+  <p><a id="langsung" target="_top">Tidak terbuka? Klik di sini</a></p>
+</div>
+<script>
+  // Ganti alamat ini bila deployment Apps Script berganti.
+  var APLIKASI = 'https://script.google.com/macros/s/AKfycbySSMrnrfq9_edUWfSqrfR92mk3u4N179PXiq8R1Vp5msCWxavABu6av3GBBYYvJkAc/exec';
+  var KUNCI = 'erapor_sesi';
+  function baca() { try { return localStorage.getItem(KUNCI) || ''; } catch (e) { return ''; } }
+
+  // Aplikasi menitipkan penanda sesi supaya perangkat ini diingat.
+  window.addEventListener('message', function (e) {
+    if (!/^https:\/\/[a-z0-9-]+(-script|\.script)?\.googleusercontent\.com$/.test(e.origin)) return;
+    if (!e.data || e.data.erapor !== 'sesi' || typeof e.data.token !== 'string') return;
+    try {
+      if (/^[a-z0-9-]{40,120}$/i.test(e.data.token)) localStorage.setItem(KUNCI, e.data.token);
+      else if (e.data.token === '') localStorage.removeItem(KUNCI);
+    } catch (x) { }
+  });
+
+  document.getElementById('langsung').href = APLIKASI;
+  var token = baca(), bingkai = document.createElement('iframe');
+  bingkai.title = 'E-Rapor';
+  bingkai.allow = 'clipboard-write; fullscreen';
+  bingkai.src = APLIKASI + (token ? '?t=' + encodeURIComponent(token) : '');
+  document.body.appendChild(bingkai);
+</script>
+</body>
+</html>
